@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NEXUS</title>
+<style>
+:root{--bg:#f3f5f7;--card:#fff;--ink:#17212b;--sub:#5d6b79;--line:#d9e0e6;--key:#12655f;color-scheme:light}
+:root[data-theme=dark]{--bg:#11181f;--card:#19232c;--ink:#e8eef2;--sub:#9cabb8;--line:#2c3a46;--key:#4fb7aa;color-scheme:dark}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,"Apple SD Gothic Neo","Malgun Gothic",sans-serif}
+input,textarea,select,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+button{cursor:pointer}.primary{background:var(--key);border-color:var(--key);color:var(--card)}
+:focus-visible{outline:2px solid var(--key);outline-offset:2px}
+#auth{max-width:340px;margin:12vh auto;padding:20px;display:grid;gap:10px}
+h1{margin:0;letter-spacing:.08em}p{margin:0;color:var(--sub)}
+header{display:flex;flex-wrap:wrap;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line);align-items:center}
+header b{margin-right:auto;letter-spacing:.1em}
+#grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:110px;gap:12px;padding:16px}
+.w{position:relative;background:var(--card);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;overflow:hidden}
+.w.drag{border-color:var(--key);opacity:.8}
+.head{display:flex;justify-content:space-between;align-items:center;padding:6px 10px;cursor:grab;touch-action:none;user-select:none}
+.head button{border:0;padding:2px 8px}
+.body{flex:1;overflow:auto;padding:0 10px 14px;display:flex;flex-direction:column;gap:6px}
+.body textarea{flex:1;resize:none}
+.big{font-size:2rem;font-variant-numeric:tabular-nums;margin:auto}
+.row{display:flex;gap:6px;align-items:center}.row input:not([type=checkbox]){flex:1;min-width:0}
+.size{position:absolute;right:0;bottom:0;width:24px;height:24px;cursor:nwse-resize;touch-action:none;background:linear-gradient(135deg,transparent 55%,var(--sub) 55%,var(--sub) 65%,transparent 65%)}
+#empty{padding:40px 16px;text-align:center}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:8px;z-index:9;max-width:90%}
+@media(max-width:640px){#grid{grid-template-columns:1fr}.w{grid-column:auto!important}}
+</style>
+</head>
+<body>
+<form id="auth" hidden>
+  <h1>NEXUS</h1><p>One Platform. Every Possibility.</p>
+  <input id="email" type="email" placeholder="이메일" autocomplete="email" required>
+  <input id="pw" type="password" placeholder="비밀번호 (8자 이상)" minlength="8" autocomplete="current-password" required>
+  <button class="primary">로그인</button>
+  <button type="button" id="signup">회원가입</button>
+  <button type="button" id="forgot">비밀번호 재설정 메일 받기</button>
+</form>
+<main id="app" hidden>
+  <header>
+    <b>NEXUS</b>
+    <select id="boards" aria-label="대시보드 선택"></select>
+    <button id="newBoard">새 대시보드</button>
+    <button id="rename">이름 변경</button>
+    <button id="delBoard">대시보드 삭제</button>
+    <select id="add" aria-label="위젯 추가"><option value="">위젯 추가</option><option value="clock">시계</option><option value="todo">할 일</option><option value="memo">메모</option><option value="dday">D-Day</option></select>
+    <button id="theme">테마 전환</button>
+    <button id="logout">로그아웃</button>
+  </header>
+  <p id="empty" hidden>아직 위젯이 없습니다. 위의 ‘위젯 추가’에서 골라 주세요.</p>
+  <section id="grid"></section>
+</main>
+<div id="toast" role="status" hidden></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// ===== CONFIG: 공개용 키만 넣으세요 (service_role 금지) =====
+const CONFIG={SUPABASE_URL:'https://YOUR-PROJECT.supabase.co',SUPABASE_ANON_KEY:'YOUR-ANON-OR-PUBLISHABLE-KEY'};
+
+const $=id=>document.getElementById(id);
+const el=(tag,props={},...kids)=>{const n=Object.assign(document.createElement(tag),props);n.append(...kids);return n};
+let tt;const toast=m=>{$('toast').textContent=m;$('toast').hidden=false;clearTimeout(tt);tt=setTimeout(()=>$('toast').hidden=true,4000)};
+const store={get(){try{return localStorage.theme}catch{}},set(v){try{localStorage.theme=v}catch{}}};
+document.documentElement.dataset.theme=store.get()||(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light');
+$('theme').onclick=()=>{const r=document.documentElement.dataset;r.theme=r.theme==='dark'?'light':'dark';store.set(r.theme)};
+
+const sb=supabase.createClient(CONFIG.SUPABASE_URL,CONFIG.SUPABASE_ANON_KEY,{auth:{flowType:'pkce',persistSession:true,detectSessionInUrl:true}});
+const here=location.origin+location.pathname;
+let uid=null,boards=[],board=null,widgets=[];
+async function q(p){const{data,error}=await p;if(error){toast('요청 실패: '+error.message);throw error}return data}
+
+const cred=()=>({email:$('email').value.trim(),password:$('pw').value});
+$('auth').onsubmit=async e=>{e.preventDefault();await q(sb.auth.signInWithPassword(cred()))};
+$('signup').onclick=async()=>{if(!$('auth').reportValidity())return;await q(sb.auth.signUp({...cred(),options:{emailRedirectTo:here}}));toast('인증 메일을 확인해 주세요.')};
+$('forgot').onclick=async()=>{if(!$('email').reportValidity())return;await q(sb.auth.resetPasswordForEmail($('email').value.trim(),{redirectTo:here+'?reset=1'}));toast('재설정 메일을 보냈습니다.')};
+$('logout').onclick=()=>q(sb.auth.signOut());
+
+sb.auth.onAuthStateChange((event,session)=>setTimeout(async()=>{
+  const id=session?.user.id||null;
+  $('auth').hidden=!!id;$('app').hidden=!id;
+  if(!id){uid=null;widgets=[];$('grid').replaceChildren();return}
+  if(id!==uid){uid=id;await loadBoards()}
+  if(new URLSearchParams(location.search).has('reset')){
+    const password=prompt('새 비밀번호 (8자 이상)');
+    if(password&&password.length>=8){await q(sb.auth.updateUser({password}));history.replaceState(null,'',here);toast('비밀번호를 변경했습니다.')}
+  }
+},0));
+
+async function createBoard(name){return q(sb.from('dashboards').insert({user_id:uid,name}).select().single())}
+async function loadBoards(selected){
+  boards=await q(sb.from('dashboards').select('*').order('created_at'));
+  if(!boards.length)boards=[await createBoard('내 대시보드')];
+  board=boards.find(b=>b.id===selected)||boards[0];
+  $('boards').replaceChildren(...boards.map(b=>el('option',{value:b.id,textContent:b.name,selected:b===board})));
+  const id=board.id,rows=await q(sb.from('dashboard_widgets').select('*').eq('dashboard_id',id).order('pos'));
+  if(board.id===id){widgets=rows;render()}
+}
+$('boards').onchange=e=>loadBoards(e.target.value);
+$('newBoard').onclick=async()=>{const n=prompt('대시보드 이름')?.trim();if(n)loadBoards((await createBoard(n.slice(0,40))).id)};
+$('rename').onclick=async()=>{const n=prompt('새 이름',board.name)?.trim();if(n){await q(sb.from('dashboards').update({name:n.slice(0,40)}).eq('id',board.id));loadBoards(board.id)}};
+$('delBoard').onclick=async()=>{if(confirm(`‘${board.name}’ 대시보드와 위젯을 삭제할까요?`)){await q(sb.from('dashboards').delete().eq('id',board.id));loadBoards()}};
+
+const timers={};
+function save(w){clearTimeout(timers[w.id]);timers[w.id]=setTimeout(()=>q(sb.from('dashboard_widgets').update({pos:w.pos,w:w.w,h:w.h,config:w.config}).eq('id',w.id)),500)}
+$('add').onchange=async e=>{
+  const type=e.target.value;e.target.value='';if(!type)return;
+  widgets.push(await q(sb.from('dashboard_widgets').insert({user_id:uid,dashboard_id:board.id,type,pos:widgets.length?Math.max(...widgets.map(w=>w.pos))+1:0,w:1,h:2,config:{}}).select().single()));render();
+};
+
+// 새 위젯은 TYPES에 항목을 추가하고, SQL의 type 제약도 함께 늘리면 됩니다.
+const TYPES={
+  clock:{name:'시계',draw(b){const t=el('div',{className:'big clock'});b.append(t);tick()}},
+  memo:{name:'메모',draw(b,w){b.append(el('textarea',{value:w.config.text||'',maxLength:5000,placeholder:'메모를 적어 보세요',oninput(){w.config.text=this.value;save(w)}}))}},
+  todo:{name:'할 일',draw(b,w){
+    const items=w.config.items||=[],input=el('input',{placeholder:'할 일 입력',maxLength:100});
+    const redraw=()=>{b.replaceChildren();TYPES.todo.draw(b,w);save(w)};
+    const add=()=>{if(input.value.trim()){items.push({t:input.value.trim(),done:false});redraw()}};
+    input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing)add()};
+    b.append(el('div',{className:'row'},input,el('button',{textContent:'추가',onclick:add})));
+    items.forEach((it,i)=>b.append(el('div',{className:'row'},
+      el('input',{type:'checkbox',checked:it.done,onchange(){it.done=this.checked;save(w)}}),
+      el('span',{textContent:it.t,style:'flex:1'}),
+      el('button',{textContent:'삭제',onclick(){items.splice(i,1);redraw()}}))));
+  }},
+  dday:{name:'D-Day',draw(b,w){
+    const out=el('div',{className:'big'});
+    const calc=()=>{if(!w.config.date){out.textContent='날짜 선택';return}
+      const[y,m,d]=w.config.date.split('-').map(Number),n=new Date();
+      const diff=(Date.UTC(y,m-1,d)-Date.UTC(n.getFullYear(),n.getMonth(),n.getDate()))/864e5;
+      out.textContent=diff===0?'D-Day':diff>0?'D-'+diff:'D+'+-diff};
+    b.append(el('input',{value:w.config.title||'',placeholder:'제목',maxLength:60,oninput(){w.config.title=this.value;save(w)}}),
+      el('input',{type:'date',value:w.config.date||'',onchange(){w.config.date=this.value;calc();save(w)}}),out);calc();
+  }}
+};
+function tick(){document.querySelectorAll('.clock').forEach(n=>n.textContent=new Date().toLocaleTimeString('ko-KR',{hour12:false}))}
+setInterval(tick,1000);
+const place=(n,w)=>{n.style.gridColumn='span '+w.w;n.style.gridRow='span '+w.h};
+
+function render(){
+  $('empty').hidden=!!widgets.length;
+  $('grid').replaceChildren(...widgets.map((w,i)=>{
+    const body=el('div',{className:'body'}),head=el('div',{className:'head'},el('strong',{textContent:TYPES[w.type].name})),size=el('div',{className:'size',title:'크기 조절'});
+    const card=el('article',{className:'w'},head,body,size);card.w=w;card.style.order=i;place(card,w);
+    head.append(el('button',{textContent:'✕',ariaLabel:'위젯 삭제',onclick:async()=>{
+      if(!confirm('이 위젯을 삭제할까요?'))return;clearTimeout(timers[w.id]);
+      await q(sb.from('dashboard_widgets').delete().eq('id',w.id));widgets=widgets.filter(x=>x!==w);render()}}));
+    head.onpointerdown=e=>{if(e.target.closest('button'))return;
+      drag(head,e,card,ev=>{
+        const t=document.elementFromPoint(ev.clientX,ev.clientY)?.closest('.w');if(!t||t===card)return;
+        const from=widgets.indexOf(w),to=widgets.indexOf(t.w);widgets.splice(from,1);widgets.splice(to,0,w);
+        [...$('grid').children].forEach(c=>c.style.order=widgets.indexOf(c.w));
+      },()=>widgets.forEach((x,p)=>{if(x.pos!==p){x.pos=p;save(x)}}));
+    };
+    size.onpointerdown=e=>{const r=card.getBoundingClientRect(),col=($('grid').clientWidth-32+12)/4;
+      drag(size,e,card,ev=>{
+        if(innerWidth>640)w.w=Math.min(4,Math.max(1,Math.round((ev.clientX-r.left)/col)));
+        w.h=Math.min(6,Math.max(1,Math.round((ev.clientY-r.top)/122)));place(card,w);
+      },()=>save(w));
+    };
+    TYPES[w.type].draw(body,w);return card;
+  }));
+}
+function drag(handle,e,card,move,done){
+  e.preventDefault();handle.setPointerCapture(e.pointerId);card.classList.add('drag');
+  handle.onpointermove=move;
+  handle.onpointerup=handle.onpointercancel=()=>{handle.onpointermove=handle.onpointerup=handle.onpointercancel=null;card.classList.remove('drag');done()};
+}
+addEventListener('offline',()=>toast('네트워크가 끊겼습니다. 변경 사항이 저장되지 않을 수 있습니다.'));
+</script>
+</body>
+</html>
